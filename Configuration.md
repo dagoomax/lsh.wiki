@@ -11,12 +11,14 @@
 | Section | Required | Purpose |
 |---|---|---|
 | `mqtt` | No | Local Victron Venus OS / Cerbo GX MQTT broker |
+| `mongo` | No | MongoDB persistence for the DataStore snapshot + history (falls back to gzipped-JSON file) |
 | `vrm` | No | Victron VRM cloud API (fallback when MQTT is unreachable) |
 | `solaredge` | No | SolarEdge cloud data |
 | `smartthings` | No | Samsung SmartThings devices |
 | `loxone` | No | Loxone Miniserver local API |
 | `satel` | No | Satel INTEGRA alarm panel |
 | `unifi` | No | UniFi Protect cameras and NVR |
+| `unifiAccess` | No | UniFi Access door controllers (lock/unlock, door status) |
 | `shelly` | No | Shelly Gen1 / Gen2 devices |
 | `boneio` | No | BoneIO relay boards (MQTT auto-discovery) |
 | `dreame` | No | Dreame robot vacuums and air purifiers |
@@ -38,10 +40,17 @@
 | `arduino` | No | Arduino / ESP32 / generic MQTT — subscribe to JSON topics and map fields to sensor readings or controllable outputs |
 | `suppla` | No | Suppla smart-home — cloud or self-hosted REST API; discovers switches, dimmers, thermometers, shutters, gates |
 | `loxoneOut` | No | Loxone outbound push — forwards store values to Loxone Virtual Inputs in real time |
+| `fibaroOut` | No | Fibaro outbound push — forwards store values (e.g. Satel zones) to HC global variables in real time |
+| `sinum` | No | TECH Sterowniki Sinum central — thermostats, relays, dimmers, blinds, gates, sensors, scenes |
+| `vclu` | No | vCLU (Virtual CLU) via its MCP endpoint — exposed objects and scenes |
+| `spotify` | No | Spotify Web API playback control |
+| `appleMusic` | No | Apple Music (MusicKit) browser player relay |
+| `music` | No | Spotify / Apple Music source-selector player for Loxone |
+| `mcp` | No | MCP server for AI assistants — bots, OAuth 2.1 |
 | `ffmpegRtsp` | No | FFmpeg RTSP proxy — re-streams cameras for Loxone / RTSP clients |
 | `sip` | No | SIP softphone (WebSocket transport) |
 | `cameras` | No | Manual camera list (RTSP, snapshot, MJPEG, WebRTC) |
-| `reolink` | No | Reolink PoE cameras / NVR (proxied snapshots + RTSP) |
+| `reolink` | No | Reolink PoE cameras / NVR (proxied snapshots + RTSP + AI object detection) |
 | `relays` | No | Victron relay index + display name |
 | `homekit` | No | HomeKit bridge — requires `hap-nodejs` npm package |
 | `server` | Yes | HTTP port, HTTPS, and Let's Encrypt |
@@ -57,6 +66,17 @@
 ```
 
 `portalId` is the Victron installation ID visible in VRM. Leave blank to auto-detect from the first MQTT message.
+
+### `mongo`
+
+```json
+"mongo": {
+  "uri": "mongodb://host:27017",
+  "db": "lsh"
+}
+```
+
+Optional. With a `uri` set, the DataStore (live values + history) is persisted to MongoDB as a single snapshot document in the `store` collection (upserted every 5 min and on shutdown) instead of the default gzipped-JSON file. The file (`persist/store-data.json.gz`) is still written each cycle as a synchronous shutdown-safe fallback — if Mongo is unreachable at startup the app warns and restores from the local file. Omit the section for pure file persistence. Env overrides: `MONGO_URI`, `MONGO_DB`.
 
 ### `vrm`
 
@@ -156,6 +176,17 @@ Speaks the Satel INTEGRA binary TCP protocol. Zone, output, and partition **name
 ```
 
 `apiKey` takes precedence over `username`/`password` when set (UniFi Network 8+ API keys).
+
+### `unifiAccess`
+
+```json
+"unifiAccess": {
+  "host": "192.168.1.1",
+  "apiKey": ""
+}
+```
+
+A separate product/token from `unifi` (Protect) above, even on the same console — its own local "Developer API" on fixed port `12445`, Bearer-token auth (generate one in the Access console: **Settings → Security → Advanced → API Token**). Only **unlock** is a real remote action; Access doors re-lock themselves, so there is no "lock now" call.
 
 ### `shelly`
 
@@ -328,6 +359,28 @@ Connects to a **Fibaro Home Center 2 or 3** via its local REST API. Discovers al
 **Control:** Switches and dimmers are controllable from the dashboard. Roller shutters support position (0–100%).
 
 **Live updates:** Uses Fibaro's long-poll `/api/refreshStates` endpoint — changes appear within 1 s of the physical event.
+
+### `fibaroOut`
+
+```json
+"fibaroOut": {
+  "host": "192.168.1.196",
+  "port": 80,
+  "username": "admin",
+  "password": "secret",
+  "mappings": [
+    { "storeKey": "satel/partition/1/armed", "variable": "LSH_SatelArmed" },
+    { "storePrefix": "satel/zone/", "variablePrefix": "LSH_satel_zone_" }
+  ]
+}
+```
+
+The outbound counterpart of `fibaro` — pushes live LSH store values **to** the Home Center as **global variables** (the same pattern as [`loxoneOut`](#loxoneout) for Loxone Virtual Inputs), so HC scenes can react to anything LSH knows: Satel zones/partitions, Victron battery state, UniFi doorbell, etc. Missing variables are created automatically; updates are debounced 200 ms; booleans are sent as `1`/`0`; variable names are sanitized to `[A-Za-z0-9_]`.
+
+Two mapping forms, mixable:
+
+- `storeKey` + `variable` — push one store key to one named variable
+- `storePrefix` + `variablePrefix` — bulk rule: every key under the prefix is pushed to `variablePrefix` + remainder, with `/` replaced by `_` (e.g. `satel/zone/3/state` → `LSH_satel_zone_3_state`). Ideal for exposing a whole Satel panel at once.
 
 ---
 
@@ -700,6 +753,54 @@ Channels are grouped by **physical device** (ioDevice) into a single dashboard c
 
 ---
 
+### `sinum`
+
+```json
+"sinum": { "host": "sinum.local", "token": "api-token-from-the-sinum-panel", "pollInterval": 10 }
+```
+
+**TECH Sterowniki Sinum** central (EH-01) over its local REST API — API token (recommended) or `username` + `password`. Every Sinum device becomes its own LSH device in its Sinum room (thermostats, relays, dimmers, blinds, gates, sensors) plus `sinum/scenes`. Optional `"buses": [...]` limits which buses are read. Settings → Smart Home → TECH Sinum. Details: [`sinum-client.js`](Module-sinum-client).
+
+### `vclu`
+
+```json
+"vclu": { "host": "192.168.1.20:8080", "token": "mcp-bot-token", "pollInterval": 5 }
+```
+
+**vCLU** (Virtual CLU) through its MCP endpoint, with a vCLU MCP bot token — every exposed vCLU object becomes an LSH device in its vCLU area, plus `vclu/scenes`; the bot's access profile in vCLU decides what LSH may see and control. Settings → Smart Home → vCLU. Details: [`vclu-client.js`](Module-vclu-client).
+
+### `spotify`
+
+```json
+"spotify": { "clientId": "0123456789abcdef0123456789abcdef", "defaultDevice": "Kitchen speaker", "pollInterval": 5 }
+```
+
+Spotify Web API with PKCE sign-in (Client ID only) → device `spotify/player`. Playback control needs Spotify Premium. Details: [`spotify-client.js`](Module-spotify-client).
+
+### `appleMusic`
+
+```json
+"appleMusic": { "teamId": "ABCDE12345", "keyId": "KEY1234567", "privateKey": "-----BEGIN PRIVATE KEY-----\n…", "storefront": "pl" }
+```
+
+MusicKit developer token for the dashboard's Music page (plays in the browser) → device `applemusic/player`. Details: [`apple-music.js`](Module-apple-music).
+
+### `music`
+
+```json
+"music": { "name": "Music", "defaultSource": 1 }
+```
+
+`music/player` — one player with a Spotify / Apple Music source selector for Loxone (`0` stop, `1` Spotify, `2` Apple Music). On automatically when Spotify or Apple Music is configured; `"enabled": false` turns it off. Details: [`music-player.js`](Module-music-player), [Export to Loxone](Export-to-Loxone).
+
+### `mcp`
+
+```json
+"mcp": { "enabled": false, "publicUrl": "https://lsh.example.ts.net", "allowApiTokens": false }
+```
+
+MCP server for AI assistants (Claude, Gemini, ChatGPT) with per-assistant **bots** and OAuth 2.1. `publicUrl` = the HTTPS address ChatGPT / claude.ai reach LSH at; `allowApiTokens` re-enables legacy API-token access (full admin, no limits). See [AI assistants (MCP)](AI-Assistants-MCP).
+
 ### `ffmpegRtsp`
 
 ```json
@@ -727,7 +828,7 @@ The **Settings → Cameras → FFmpeg RTSP Proxy** section shows the ready-to-pa
   "username":    "101",
   "domain":      "192.168.1.1",
   "password":    "secret",
-  "displayName": "LSH Dashboard",
+  "displayName": "Lightweight Smart Home",
   "dtmfUnlock":  "#",
   "relayIndex":  0
 }
@@ -755,8 +856,9 @@ Priority order for the live preview: `webrtcUrl` → `mjpegUrl` → `snapshotUrl
 
 ```json
 "reolink": {
+  "aiPollInterval": 5,
   "cameras": [
-    { "name": "Driveway", "host": "192.168.1.50", "username": "admin", "password": "secret", "channel": 0, "stream": "main", "https": false, "port": 0, "webrtcUrl": "" }
+    { "name": "Driveway", "host": "192.168.1.50", "username": "admin", "password": "secret", "channel": 0, "stream": "main", "https": false, "port": 0, "webrtcUrl": "", "aiDetect": true }
   ]
 }
 ```
@@ -770,6 +872,8 @@ Support for **Reolink PoE cameras and NVRs**. Each entry is one camera: a standa
 Configure cameras in **Settings → 📷 Cameras → Reolink** — add a row per camera, hit **Test** to pull a live snapshot, then **Save**. Changes apply **live, without a restart** (the client reads the camera list from config on demand). Passwords are stored server-side and returned **masked** to the browser.
 
 > **Note:** The auto-built RTSP URL and any `webrtcUrl` carry the credentials; the proxied snapshot (`/api/reolink/snapshot/<index>`) does not.
+
+**AI object detection:** cameras with onboard AI are polled every `aiPollInterval` seconds (default 5) via `cmd=GetAiState`. Every category a camera reports as supported — person, vehicle, pet, face, and anything newer models add — becomes its own device (`Driveway — Person`, etc.), each a HomeKit motion sensor, so different categories can drive different automations. Set `"aiDetect": false` on a camera to skip AI polling for it; unsupported categories on a given model are never registered.
 
 ### `relays`
 

@@ -127,7 +127,7 @@ Full authentication system: user accounts, JWT session cookies, and static API b
 - **Sessions** — JWT in an `httpOnly` cookie (`lsh-session`), 7-day TTL, auto-signed with a secret persisted in `config.json`
 - **API tokens** — random 32-byte hex strings stored in `persist/api-tokens.json`; sent as `Authorization: Bearer <token>` header
 
-**Public paths** (no auth required): `/login.html`, `/setup.html`, `/login.js`, `/setup.js`, `/theme.js`, `/common.js`, `/i18n.js`, `/i18n/*.json`, all `.css`, `.svg`, `.ico`, `/api/auth/login`, `/api/auth/setup`
+**Public paths** (no auth required): `/react/`, `/react/`, `/login.js`, `/setup.js`, `/theme.js`, `/common.js`, `/i18n.js`, `/i18n/*.json`, all `.css`, `.svg`, `.ico`, `/api/auth/login`, `/api/auth/setup`
 
 ---
 
@@ -270,6 +270,17 @@ Adds **Reolink PoE cameras / NVRs** to the camera list. Reads `reolink.cameras` 
 
 ---
 
+### `src/kenik-client.js`
+
+Adds **KENIK (Eltrox) cameras and DVR/XVR recorders** to the camera list. Reads `kenik.channels` from config on demand (Settings edits apply without a restart). Builds each channel's RTSP URL in one of KENIK's three URL generations (`urlStyle`: `kenik` DVR, `xm` legacy, `simple` new cameras, or a raw `urlTemplate`). No uniform HTTP snapshot API exists, so `GET /api/kenik/snapshot/:idx` grabs one frame from the RTSP stream with ffmpeg (cached 10 s) — credentials never reach the browser.
+
+**Config:**
+```json
+"kenik": { "host": "192.168.1.90", "username": "admin", "password": "", "urlStyle": "kenik", "channels": [ { "name": "Podjazd", "channel": 1 } ] }
+```
+
+---
+
 ### `src/shelly-client.js`
 
 Polls **Shelly** devices every 15 s. Auto-detects Gen1 (REST `/status`) vs Gen2 (REST `/rpc/Shelly.GetStatus`). Registers sensors for power, voltage, current, and relay state. Supports toggling relays via `POST /api/device/:key/command`.
@@ -288,6 +299,28 @@ Discovers **BoneIO** relay board entities via **Home Assistant MQTT auto-discove
 **Config:**
 ```json
 "boneio": { "host": "192.168.1.100", "port": 1883 }
+```
+
+---
+
+### `src/ampio-client.js`
+
+**Ampio** smart home (CAN modules) via the MQTT broker on the **M-SERV**. States arrive on `ampio/from/<MAC>/state/<type>/<idx>` topics; commands publish to `ampio/to/<MAC>/o|f/<idx>/cmd`. No discovery API — devices are declared by module MAC + index (`light`, `switch`, `dimmer`, `flag`, `blind`, `temperature`, `contact`, `motion`, `sensor`). `scripts/ampio-simulator.js` is a self-contained broker + fake modules for hardware-free development.
+
+**Config:**
+```json
+"ampio": { "host": "192.168.1.x", "port": 1883, "devices": [ { "name": "Lampa salon", "mac": "1C4A", "type": "light", "index": 1 } ] }
+```
+
+---
+
+### `src/aqara-client.js`
+
+**Aqara / Xiaomi Zigbee** devices via the gateway LAN protocol (UDP 9898, developer mode). Auto-discovers child devices through the hub, tracks live state via `report` multicasts (poll fallback), and controls plugs / wall switches / the gateway light with token-signed writes (AES-128-CBC with the LAN password). `scripts/aqara-simulator.js` emulates a hub for hardware-free development.
+
+**Config:**
+```json
+"aqara": { "gateways": [ { "host": "192.168.1.x", "password": "16charLANkey0000" } ] }
 ```
 
 ---
@@ -341,6 +374,17 @@ node scripts/dirigera-auth.js 192.168.x.x
 **Config:**
 ```json
 "dirigera": { "host": "192.168.x.x", "token": "..." }
+```
+
+---
+
+### `src/hue-client.js`
+
+**Philips Hue** via the local bridge (CLIP v1 REST). Auto-discovers lights, plugs and Zigbee accessories; polls every `pollInterval` s. Full color control (brightness / color temperature / hue-sat, HomeKit `light-rw`); motion sensors grouped by Zigbee MAC into one device (motion + °C + lux + battery). Pair once with `scripts/hue-auth.js` (link button); `scripts/hue-simulator.js` emulates a bridge for development.
+
+**Config:**
+```json
+"hue": { "host": "192.168.1.x", "username": "", "pollInterval": 5 }
 ```
 
 ---
@@ -425,6 +469,16 @@ Integrates **Fibaro Home Center 2 / 3** via its local REST API.
 **Write path:** `POST /api/devices/<id>/action/<action>` — `turnOn`, `turnOff`, or `setValue`.
 
 **Config:** See [`fibaro`](#fibaro) config section above.
+
+---
+
+### `src/fibaro-out-client.js`
+
+Forwards DataStore values to a **Fibaro Home Center 2/3** as **global variables** — the outbound counterpart of `fibaro-client.js`, following the same pattern as `loxone-out-client.js` for Loxone. HC scenes can then trigger on anything LSH knows (Satel zones/partitions, Victron battery state, UniFi doorbell, …).
+
+**How it works:** On `start()`, lists existing global variables, pushes the current value of every mapped key so the HC starts in sync, then subscribes to the DataStore `change` event (debounced 200 ms). Missing variables are created automatically (`POST /api/globalVariables`), updates go via `PUT /api/globalVariables/<name>`. Booleans are sent as `1`/`0`; names are sanitized to `[A-Za-z0-9_]`. Supports exact `storeKey` → `variable` mappings and bulk `storePrefix` → `variablePrefix` rules.
+
+**Config:** See [`fibaroOut`](#fibaroout) config section above.
 
 ---
 
